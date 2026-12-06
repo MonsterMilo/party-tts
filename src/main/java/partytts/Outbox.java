@@ -4,8 +4,9 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * Lines waiting to be posted, kept to Discord's webhook limit (5 posts in 2 seconds). A line is posted
- * as soon as the limit allows; the last post the limit allows takes the same person's waiting lines
+ * Lines waiting to be posted, kept to Discord's webhook limits (5 posts in 2 seconds, and about 30 a
+ * minute in one channel). A line is posted as soon as the limits allow; the last post the 2 second limit
+ * allows, and every post once the minute's limit is nearly used, takes the same person's waiting lines
  * with it as one message (so a burst isn't read seconds late), and a
  * line still waiting after 15 seconds is dropped (a callout read that late is worse than none). Times
  * are passed in, so it's easy to test.
@@ -13,6 +14,10 @@ import java.util.Deque;
 final class Outbox {
     static final int LIMIT = 5;
     static final long WINDOW = 2000, STALE = 15000;
+    static final int MINUTE_LIMIT = 30;
+    static final long MINUTE = 60000;
+    /** Posts left in the minute when lines start being joined. */
+    private static final int MINUTE_LOW = 5;
     private static final int JOINED_MAX = 400;
 
     static final class Post {
@@ -43,14 +48,17 @@ final class Outbox {
             dropped++;
         }
         if (waiting.isEmpty() || now < blockedUntil) return null;
-        while (!sent.isEmpty() && now - sent.peekFirst() >= WINDOW) sent.pollFirst();
-        if (sent.size() >= LIMIT) return null;
-        boolean last = sent.size() == LIMIT - 1;   // the last post the limit allows for now: it takes what's waiting
+        prune(now);
+        int recent = recent(now);
+        if (recent >= LIMIT || sent.size() >= MINUTE_LIMIT) return null;
+        // the last post a limit allows for now: it takes what's waiting
+        boolean last = recent == LIMIT - 1 || sent.size() >= MINUTE_LIMIT - MINUTE_LOW;
         Post first = waiting.pollFirst();
         StringBuilder words = new StringBuilder(first.words);
         while (last && !waiting.isEmpty() && same(waiting.peekFirst().name, first.name)
                 && words.length() + waiting.peekFirst().words.length() + 2 <= JOINED_MAX) {
-            words.append(". ").append(waiting.pollFirst().words);
+            char end = words.charAt(words.length() - 1);
+            words.append(end == '.' || end == '!' || end == '?' ? " " : ". ").append(waiting.pollFirst().words);
         }
         sent.addLast(now);
         return new Post(first.name, words.toString(), first.at);
@@ -65,15 +73,47 @@ final class Outbox {
     /** How long until {@link #next} could give something (Long.MAX_VALUE when nothing waits). */
     synchronized long waitMs(long now) {
         if (waiting.isEmpty()) return Long.MAX_VALUE;
-        while (!sent.isEmpty() && now - sent.peekFirst() >= WINDOW) sent.pollFirst();
+        prune(now);
         long w = Math.max(0, blockedUntil - now);
-        if (sent.size() >= LIMIT) w = Math.max(w, sent.peekFirst() + WINDOW - now);
+        if (recent(now) >= LIMIT) w = Math.max(w, nthNewest(LIMIT) + WINDOW - now);
+        if (sent.size() >= MINUTE_LIMIT) w = Math.max(w, sent.peekFirst() + MINUTE - now);
         return w;
     }
 
-    /** Sleeps until something may be sent, at most {@code ms}. */
-    synchronized void await(long ms) throws InterruptedException {
-        if (ms > 0) wait(ms);
+    /** The next post to send, or null after sleeping until one may be ready (at most {@code maxMs}). */
+    synchronized Post take(long maxMs) throws InterruptedException {
+        long now = System.currentTimeMillis();
+        Post p = next(now);
+        if (p == null) {
+            long w = Math.min(waitMs(now), maxMs);
+            if (w > 0) wait(w);   // add() wakes it; holding the lock, a line can't slip in unseen
+        }
+        return p;
+    }
+
+    /** Drops everything waiting (sending was turned off). */
+    synchronized void clear() { waiting.clear(); }
+
+    private void prune(long now) {
+        while (!sent.isEmpty() && now - sent.peekFirst() >= MINUTE) sent.pollFirst();
+    }
+
+    /** Posts in the last {@link #WINDOW}. */
+    private int recent(long now) {
+        int n = 0;
+        for (java.util.Iterator<Long> it = sent.descendingIterator(); it.hasNext(); ) {
+            if (now - it.next() >= WINDOW) break;
+            n++;
+        }
+        return n;
+    }
+
+    /** The send time {@code n} posts back (1 = newest). */
+    private long nthNewest(int n) {
+        java.util.Iterator<Long> it = sent.descendingIterator();
+        long t = 0;
+        for (int i = 0; i < n && it.hasNext(); i++) t = it.next();
+        return t;
     }
 
     synchronized int dropped() { return dropped; }

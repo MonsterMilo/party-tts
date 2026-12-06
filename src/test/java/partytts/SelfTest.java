@@ -56,6 +56,38 @@ public final class SelfTest {
         o.add("E", "stale", 4000);
         check(o.next(4000 + Outbox.STALE + 1) == null && o.dropped() == 1, "stale lines dropped");
 
+        // about 30 posts a minute in one channel: the rest wait, and lines join as the minute runs low
+        Outbox m = new Outbox();
+        long t = 0;
+        int posts = 0;
+        for (int i = 0; i < 40; i++) m.add("P", "line " + i, 0);
+        for (t = 0; t < 14000; t += 500) if (m.next(t) != null) posts++;
+        check(posts <= Outbox.MINUTE_LIMIT, "at most 30 posts a minute: " + posts);
+        check(m.size() == 0, "the rest joined into the last posts: " + m.size() + " waiting");
+        Outbox full = new Outbox();
+        for (int i = 0; i < 30; i++) {
+            full.add("Q" + i, "x", i * 2000L);
+            full.next(i * 2000L);
+        }
+        full.add("R", "y", 59000);
+        check(full.next(59000) == null, "the 31st in a minute waits");
+        eq(full.waitMs(59000), 1000L, "until the oldest leaves the minute");
+        check(full.next(60000) != null, "then it goes");
+        Outbox j = new Outbox();
+        for (int i = 0; i < 4; i++) { j.add("A", "x", 0); j.next(0); }
+        j.add("B", "what?", 1);
+        j.add("B", "go", 1);
+        eq(j.next(1).words, "what? go", "no '. ' after a question mark");
+
+        s = Lines.parse("Officer > [MVP++] Kai [Officer]: hi", true);
+        check(s != null && s.name.equals("Kai"), "officer chat");
+        s = Lines.parse("Guild > [MVP+] [123] Sam [Guild Master]: gg", true);
+        check(s != null && s.name.equals("Sam") && s.words.equals("gg"), "extra tags");
+        eq(Lines.clean("my bed has 100000 hp, 2222 gold", null), "my bed has 100000 hp, 2222 gold", "numbers left whole");
+        check(Lines.post("Clyde_K", "hi").contains("\"username\":\"Party chat\"") && Lines.post("Clyde_K", "hi").contains("\"content\":\"Clyde_K: hi\""),
+                "a name Discord won't take goes before the words");
+        check(!Lines.webhookName("DiscordFan") && !Lines.webhookName("here") && Lines.webhookName("Jake"), "webhook names");
+
         check(PartyTtsPlugin.retryAfter(reply(429, "{\"retry_after\": 0.75}", null)) == 750, "retry_after in the body");
         check(PartyTtsPlugin.retryAfter(reply(429, "", "2")) == 2000, "Retry-After header");
         if (failed > 0) {

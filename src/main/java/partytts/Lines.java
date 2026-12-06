@@ -22,11 +22,12 @@ final class Lines {
         }
     }
 
-    // "Party > [MVP+] Jake: rush mid", "Guild > [VIP] Sam [PRO]: gg"
-    private static final Pattern PARTY = Pattern.compile("^Party > (?:\\[[^\\]]+\\] )?([A-Za-z0-9_]{1,16})(?: \\[[^\\]]+\\])?: (.+)$");
-    private static final Pattern GUILD = Pattern.compile("^Guild > (?:\\[[^\\]]+\\] )?([A-Za-z0-9_]{1,16})(?: \\[[^\\]]+\\])?: (.+)$");
+    // "Party > [MVP+] Jake: rush mid", "Guild > [VIP] Sam [PRO]: gg", "Officer > [MVP++] Kai [Officer]: hi"
+    private static final String WHO = "(?:\\[[^\\]]+\\] )*([A-Za-z0-9_]{1,16})(?: \\[[^\\]]+\\])*: (.+)$";
+    private static final Pattern PARTY = Pattern.compile("^Party > " + WHO);
+    private static final Pattern GUILD = Pattern.compile("^(?:Guild|Officer) > " + WHO);
 
-    /** A party line (or a guild line when {@code guild}), or null. {@code line} is without colour codes. */
+    /** A party line (or a guild or officer line when {@code guild}), or null. {@code line} is without colour codes. */
     static Said parse(String line, boolean guild) {
         if (line == null) return null;
         String l = line.replaceAll("§.", "").trim();
@@ -36,7 +37,8 @@ final class Lines {
     }
 
     private static final Pattern LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.)\\S+|\\b[\\w-]+(?:\\.[\\w-]+)*\\.(?:com|net|org|gg|io|me|tv|ws|co|xyz|ly)(?:/\\S*)?\\b");
-    private static final Pattern RUN = Pattern.compile("(.)\\1{3,}");
+    /** Long runs of one letter or mark ("noooooo", "!!!!!!"); numbers are left whole. */
+    private static final Pattern RUN = Pattern.compile("([^\\d\\s])\\1{3,}");
 
     /**
      * The words as the voice should say them: links as "link", long runs of one character cut to
@@ -81,6 +83,12 @@ final class Lines {
         return out;
     }
 
+    /** Whether Discord takes this as a webhook's username. */
+    static boolean webhookName(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        return !n.contains("discord") && !n.contains("clyde") && !n.equals("everyone") && !n.equals("here");
+    }
+
     /** A JSON string literal. */
     static String json(String s) {
         StringBuilder b = new StringBuilder("\"");
@@ -99,9 +107,17 @@ final class Lines {
         return b.append('"').toString();
     }
 
-    /** A webhook message: the words, shown as {@code name} (null: "Party chat") with their head, pinging nobody. */
+    /**
+     * A webhook message: the words, shown as {@code name} (null: "Party chat") with their head, pinging
+     * nobody. A name Discord won't take as a webhook's (it has "discord" or "clyde" in it, or is
+     * "everyone" or "here") goes before the words instead.
+     */
     static String post(String name, String words) {
         String who = name == null ? "Party chat" : name;
+        if (name != null && !webhookName(name)) {
+            who = "Party chat";
+            words = name + ": " + words;
+        }
         StringBuilder b = new StringBuilder("{\"content\":").append(json(words)).append(",\"username\":").append(json(who));
         if (name != null) b.append(",\"avatar_url\":").append(json("https://mc-heads.net/avatar/" + name + "/64"));
         return b.append(",\"allowed_mentions\":{\"parse\":[]}}").toString();

@@ -9,8 +9,10 @@ import java.util.concurrent.TimeUnit;
 
 import prism.api.Plugin;
 import prism.api.PluginContext;
+import prism.api.chat.Style;
 import prism.api.command.Command;
 import prism.api.command.CommandCall;
+import prism.api.command.CommandException;
 import prism.api.event.ChatReceiveEvent;
 import prism.api.event.KeyEvent;
 import prism.api.game.LocalPlayer;
@@ -38,6 +40,8 @@ public final class PartyTtsPlugin implements Plugin {
     private volatile Thread poster;
     private volatile String lastError;
     private volatile int posted;
+    /** Discord said the webhook is gone (401/404): sending waits for a new key or for sending to be turned on again. */
+    private volatile boolean broken;
 
     @Override
     public void onEnable(PluginContext ctx) {
@@ -45,12 +49,12 @@ public final class PartyTtsPlugin implements Plugin {
         webhook = ctx.sources().source("discord-webhook", "Discord webhook", "Party TTS posts party chat here", "discord.com")
                 .key("{key}").test(HOOK);
         Section s = ctx.settings().section("tts", "Party TTS")
-                .describe("Party chat leaves the game: tell your party. One person in the party sends.");
+                .describe("Party chat leaves the game: tell your party. Only one person in the party turns this on.");
         send = s.toggle("send", "Send party chat", false).describe("Posts party chat to your Discord channel");
         s.source(webhook);
         read = s.choice("read", "Read", PICKED, PICKED, ALL_BUT_ME, EVERYONE).describe("Whose lines are sent").needs(send);
         picked = s.text("picked", "Picked members", "").describe("Names, comma separated (/ptts pick <name>)").needs(send);
-        mine = s.toggle("mine", "My own lines", false).describe("Sends yours too, for when you're the muted one").needs(send);
+        mine = s.toggle("mine", "My own lines", false).describe("With Picked members, sends yours too (for when you're the muted one)").needs(send);
         names = s.toggle("names", "Show names", true).describe("Posts each line as the one who typed it").needs(send);
         words = s.text("words", "Word list", "gg=good game, ez=easy, gl=good luck, wp=well played")
                 .describe("Words to say differently, like gg=good game").needs(send);
@@ -82,7 +86,7 @@ public final class PartyTtsPlugin implements Plugin {
     // ------------------------------------------------------------------ party chat
 
     private void chat(ChatReceiveEvent e) {
-        if (!send.get() || e.type() == ChatReceiveEvent.Type.ACTION_BAR) return;
+        if (!send.get() || broken || !webhook.usable() || e.type() == ChatReceiveEvent.Type.ACTION_BAR) return;
         Lines.Said said = Lines.parse(e.message(), guild.get());
         if (said == null || !wanted(said.name)) return;
         String text = Lines.clean(said.words, Lines.wordList(words.get()));
@@ -91,9 +95,9 @@ public final class PartyTtsPlugin implements Plugin {
     }
 
     private boolean wanted(String name) {
-        boolean me = isMe(name);
-        if (me) return mine.get();
-        if (EVERYONE.equals(read.get()) || ALL_BUT_ME.equals(read.get())) return true;
+        String who = read.get();
+        if (isMe(name)) return EVERYONE.equals(who) || (PICKED.equals(who) && mine.get());
+        if (EVERYONE.equals(who) || ALL_BUT_ME.equals(who)) return true;
         for (String p : pickedNames()) if (p.equalsIgnoreCase(name)) return true;
         return false;
     }
@@ -116,26 +120,34 @@ public final class PartyTtsPlugin implements Plugin {
     private void postLoop() {
         while (poster == Thread.currentThread()) {
             try {
-                long now = System.currentTimeMillis();
-                Outbox.Post p = outbox.next(now);
-                if (p == null) {
-                    outbox.await(Math.min(outbox.waitMs(now), 1000));
-                    continue;
-                }
-                Reply r = webhook.post(HOOK, Lines.post(p.name, p.words)).get(15, TimeUnit.SECONDS);
+                if (!send.get() || broken) outbox.clear();   // lines from before sending was turned off stay unsent
+                Outbox.Post p = outbox.take(1000);
+                if (p == null) continue;
+                // longer than Prism's own connect + read timeouts, so a slow Discord ends as Prism's error
+                Reply r = webhook.post(HOOK, Lines.post(p.name, p.words)).get(25, TimeUnit.SECONDS);
                 if (r.ok()) {
                     posted++;
                     lastError = null;
                 } else if (r.status() == 429) {
                     outbox.retry(p, retryAfter(r), System.currentTimeMillis());
+                } else if (r.status() == 401 || r.status() == 404) {
+                    lastError = "Discord said " + r.status() + " (is the webhook deleted?)";
+                    ctx.log().warn("posting failed: " + lastError);
+                    broken = true;
+                    outbox.clear();
+                    ctx.scheduler().runOnClientThread(() -> ctx.game().say(Style.WARN + "Party TTS stopped: Discord doesn't know this webhook. Paste a new link in "
+                            + Style.VALUE + "Sources and keys" + Style.TEXT + "."));
                 } else {
-                    lastError = r.status() == 0 ? r.error() : "Discord said " + r.status() + (r.status() == 404 ? " (is the webhook deleted?)" : "");
+                    lastError = r.status() == 0 ? r.error() : "Discord said " + r.status();
                     ctx.log().warn("posting failed: " + lastError);
                 }
             } catch (InterruptedException e) {
                 return;
+            } catch (java.util.concurrent.TimeoutException e) {
+                lastError = "timed out";
+                ctx.log().warn("posting failed: timed out");
             } catch (Exception e) {
-                lastError = String.valueOf(e.getMessage());
+                lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 ctx.log().warn("posting failed: " + e);
             }
         }
@@ -158,10 +170,25 @@ public final class PartyTtsPlugin implements Plugin {
 
     private void toggle() {
         send.set(!send.get());
-        ctx.game().say("Party TTS " + (send.get() ? "§aon" : "§coff") + (send.get() && !webhook.hasKey() ? "§7, but there's no webhook yet (Sources and keys)" : ""));
+        if (send.get()) broken = false;
+        ctx.game().say("Party TTS " + (send.get() ? Style.GOOD + "on" : Style.BAD + "off") + Style.TEXT + ".");
+        if (!send.get()) return;
+        String problem = problem();
+        if (problem != null) ctx.game().say(Style.WARN + problem);
+        else if (PICKED.equals(read.get()) && pickedNames().isEmpty() && !mine.get())
+            ctx.game().say(Style.WARN + "Nobody's picked yet: " + Style.VALUE + "/ptts pick <name>");
     }
 
-    private void command(CommandCall call) {
+    /** Why nothing can be sent, or null. */
+    private String problem() {
+        if (!webhook.hasKey()) return "No webhook yet: paste its link in " + Style.VALUE + "Sources and keys" + Style.TEXT + " (Discord webhook)";
+        if (!webhook.enabled()) return "The Discord webhook is turned off in " + Style.VALUE + "Sources and keys";
+        if (broken) return "Discord doesn't know this webhook: paste a new link in " + Style.VALUE + "Sources and keys"
+                + Style.TEXT + ", then " + Style.VALUE + "/ptts test";
+        return null;
+    }
+
+    private void command(CommandCall call) throws CommandException {
         List<String> args = call.args();
         String what = args.isEmpty() ? "" : args.get(0).toLowerCase(Locale.ROOT);
         switch (what) {
@@ -170,10 +197,7 @@ public final class PartyTtsPlugin implements Plugin {
                 break;
             case "pick":
             case "unpick": {
-                if (args.size() < 2) {
-                    call.error("/ptts " + what + " <name>");
-                    return;
-                }
+                if (args.size() < 2) throw CommandException.usage();
                 Set<String> now = pickedNames();
                 String name = args.get(1);
                 boolean had = false;
@@ -183,30 +207,46 @@ public final class PartyTtsPlugin implements Plugin {
                 }
                 if (what.equals("pick")) now.add(name);
                 picked.set(String.join(", ", now));
-                call.reply(what.equals("pick") ? "Reading §f" + name : had ? "Not reading §f" + name + "§7 any more" : "§f" + name + "§7 wasn't picked");
-                if (what.equals("pick") && !PICKED.equals(read.get())) call.reply("§8(Read is set to " + read.get() + ")");
+                call.reply(what.equals("pick") ? "Reading " + Style.VALUE + name
+                        : had ? "Not reading " + Style.VALUE + name + Style.TEXT + " any more" : Style.VALUE + name + Style.TEXT + " wasn't picked");
+                if (what.equals("pick")) {
+                    if (isMe(name) && !mine.get()) call.reply(Style.WARN + "That's you: turn on " + Style.VALUE + "My own lines" + Style.TEXT + " too");
+                    if (!PICKED.equals(read.get())) call.reply(Style.DIM + "(Read is set to " + read.get() + ")");
+                    else if (!send.get()) call.reply(Style.DIM + "(Sending is off: " + call.label() + " turns it on)");
+                }
                 break;
             }
-            case "test":
-                if (!webhook.hasKey()) {
-                    call.error("No webhook yet: paste its link on Sources and keys (Discord webhook)");
-                    return;
-                }
+            case "test": {
+                String problem = webhook.hasKey() && webhook.enabled() ? null : problem();
+                if (problem != null) throw new CommandException(Style.plain(problem));
                 webhook.post(HOOK, Lines.post(null, "Prism party chat test")).thenAccept(r -> ctx.scheduler().runOnClientThread(() -> {
-                    if (r.ok()) ctx.game().say("Test sent: the TTS bot should say it");
-                    else ctx.game().say("§cTest failed: " + (r.status() == 0 ? r.error() : "Discord said " + r.status()));
+                    if (r.ok()) {
+                        broken = false;
+                        ctx.game().say(Style.GOOD + "Test sent" + Style.TEXT + ": the TTS bot should say it.");
+                    } else {
+                        ctx.game().say(Style.BAD + "Test failed: " + (r.status() == 0 ? r.error() : "Discord said " + r.status()));
+                    }
                 }));
                 break;
+            }
             case "status": {
-                String who = EVERYONE.equals(read.get()) || ALL_BUT_ME.equals(read.get()) ? read.get()
-                        : pickedNames().isEmpty() ? "nobody picked" : String.join(", ", pickedNames());
-                call.reply((send.get() ? "§aOn" : "§cOff") + "§7, webhook " + (webhook.hasKey() ? "§fset" : "§cnot set") + "§7, reading §f" + who
-                        + (mine.get() ? "§7 and you" : "") + "§7, " + posted + " sent" + (outbox.dropped() > 0 ? ", " + outbox.dropped() + " too late" : "")
-                        + (lastError != null ? "§7, last error: §c" + lastError : ""));
+                String who = read.get();
+                if (PICKED.equals(who)) {
+                    Set<String> p = pickedNames();
+                    who = p.isEmpty() ? (mine.get() ? "you" : "nobody (" + call.label() + " pick <name>)")
+                            : String.join(", ", p) + (mine.get() ? " and you" : "");
+                }
+                String problem = problem();
+                int dropped = outbox.dropped();
+                call.reply("Party TTS" + Style.SEP + (send.get() ? Style.GOOD + "on" : Style.BAD + "off") + Style.TEXT
+                        + ", reading " + Style.VALUE + who + Style.TEXT + ", " + Style.NUMBER + posted + Style.TEXT + " sent"
+                        + (dropped > 0 ? ", " + Style.NUMBER + dropped + Style.TEXT + " too late" : ""));
+                if (problem != null) call.reply(Style.WARN + problem);
+                else if (lastError != null) call.reply("Last error: " + Style.BAD + lastError);
                 break;
             }
             default:
-                call.error("/ptts [pick <name> | unpick <name> | test | status]");
+                throw CommandException.usage();
         }
     }
 }
