@@ -1,0 +1,109 @@
+package partytts;
+
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Reading party chat lines and getting their words ready for text to speech. No game calls, so it's easy to test. */
+final class Lines {
+    private Lines() {}
+
+    static final int MAX = 200;
+
+    /** Who said it and what, from a chat line. */
+    static final class Said {
+        final String name, words;
+
+        Said(String name, String words) {
+            this.name = name;
+            this.words = words;
+        }
+    }
+
+    // "Party > [MVP+] Jake: rush mid", "Guild > [VIP] Sam [PRO]: gg"
+    private static final Pattern PARTY = Pattern.compile("^Party > (?:\\[[^\\]]+\\] )?([A-Za-z0-9_]{1,16})(?: \\[[^\\]]+\\])?: (.+)$");
+    private static final Pattern GUILD = Pattern.compile("^Guild > (?:\\[[^\\]]+\\] )?([A-Za-z0-9_]{1,16})(?: \\[[^\\]]+\\])?: (.+)$");
+
+    /** A party line (or a guild line when {@code guild}), or null. {@code line} is without colour codes. */
+    static Said parse(String line, boolean guild) {
+        if (line == null) return null;
+        String l = line.replaceAll("§.", "").trim();
+        Matcher m = PARTY.matcher(l);
+        if (!m.matches() && guild) m = GUILD.matcher(l);
+        return m.matches() ? new Said(m.group(1), m.group(2)) : null;
+    }
+
+    private static final Pattern LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.)\\S+|\\b[\\w-]+(?:\\.[\\w-]+)*\\.(?:com|net|org|gg|io|me|tv|ws|co|xyz|ly)(?:/\\S*)?\\b");
+    private static final Pattern RUN = Pattern.compile("(.)\\1{3,}");
+
+    /**
+     * The words as the voice should say them: links as "link", long runs of one character cut to
+     * three, the word list applied, and cut at {@link #MAX} characters. Null when nothing is left to
+     * say (no letters or digits).
+     */
+    static String clean(String words, Map<String, String> say) {
+        if (words == null) return null;
+        String s = words.replaceAll("§.", "");
+        s = LINK.matcher(s).replaceAll("link");
+        s = RUN.matcher(s).replaceAll("$1$1$1");
+        if (say != null && !say.isEmpty()) {
+            StringBuilder out = new StringBuilder();
+            Matcher m = Pattern.compile("[A-Za-z0-9']+").matcher(s);
+            int last = 0;
+            while (m.find()) {
+                String w = say.get(m.group().toLowerCase(Locale.ROOT));
+                out.append(s, last, m.start()).append(w != null ? w : m.group());
+                last = m.end();
+            }
+            s = out.append(s.substring(last)).toString();
+        }
+        s = s.replaceAll("\\s+", " ").trim();
+        if (!s.matches(".*[\\p{L}\\p{N}].*")) return null;
+        if (s.length() > MAX) {
+            int cut = s.lastIndexOf(' ', MAX - 3);
+            s = s.substring(0, cut > MAX / 2 ? cut : MAX - 3) + "...";
+        }
+        return s;
+    }
+
+    /** "gg=good game, ez=easy" as a map (lower-case words). */
+    static Map<String, String> wordList(String text) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (text == null) return out;
+        for (String pair : text.split(",")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String from = pair.substring(0, eq).trim().toLowerCase(Locale.ROOT), to = pair.substring(eq + 1).trim();
+            if (!from.isEmpty() && !to.isEmpty() && from.matches("[a-z0-9']+")) out.put(from, to);
+        }
+        return out;
+    }
+
+    /** A JSON string literal. */
+    static String json(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : s.toCharArray()) {
+            switch (c) {
+                case '"': b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                default:
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+            }
+        }
+        return b.append('"').toString();
+    }
+
+    /** A webhook message: the words, shown as {@code name} (null: "Party chat") with their head, pinging nobody. */
+    static String post(String name, String words) {
+        String who = name == null ? "Party chat" : name;
+        StringBuilder b = new StringBuilder("{\"content\":").append(json(words)).append(",\"username\":").append(json(who));
+        if (name != null) b.append(",\"avatar_url\":").append(json("https://mc-heads.net/avatar/" + name + "/64"));
+        return b.append(",\"allowed_mentions\":{\"parse\":[]}}").toString();
+    }
+}
