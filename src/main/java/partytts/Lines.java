@@ -42,6 +42,8 @@ final class Lines {
         return words.isEmpty() ? null : new Said(m.group(1), words);
     }
 
+    /** A chat line pasted into a message ("Party > [MVP++] Kai: t"): its start. */
+    private static final Pattern PASTED = Pattern.compile("^(?:(?:Party|Guild|Officer) > )(?:\\[[^\\]]+\\] )*[A-Za-z0-9_]{1,16}(?: \\[[^\\]]+\\])*: ");
     private static final Pattern LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.)\\S+|\\b[\\w-]+(?:\\.[\\w-]+)*\\.(?:com|net|org|gg|io|me|tv|ws|co|xyz|ly)(?:/\\S*)?\\b");
     /** Long runs of one letter or mark ("noooooo", "!!!!!!"); numbers are left whole. */
     private static final Pattern RUN = Pattern.compile("([^\\d\\s])\\1{3,}");
@@ -54,6 +56,7 @@ final class Lines {
     static String clean(String words, Map<String, String> say) {
         if (words == null) return null;
         String s = words.replaceAll("§.", "");
+        s = PASTED.matcher(s).replaceFirst("");   // someone pasted another chat line: just its words
         s = LINK.matcher(s).replaceAll("link");
         s = RUN.matcher(s).replaceAll("$1$1$1");
         if (say != null && !say.isEmpty()) {

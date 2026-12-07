@@ -86,6 +86,7 @@ public final class SelfTest {
         eq(r.size(), 3, "three waiting");
         s = Lines.parse("Party > [MVP++] bqadmas: t [x6]", false);
         check(s != null && s.name.equals("bqadmas") && s.words.equals("t"), "a chat mod's [x6] repeat count is dropped");
+        eq(Lines.clean("Party > [MVP++] bqadmas: t [x6]", null), "t [x6]", "a pasted chat line reads as its words");
         s = Lines.parse("[5:35 PM] Party > [MVP+] Jake: rush mid", false);
         check(s != null && s.words.equals("rush mid"), "a chat mod's timestamp is skipped");
         s = Lines.parse("Officer > [MVP++] Kai [Officer]: hi", true);
