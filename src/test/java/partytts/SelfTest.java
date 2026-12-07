@@ -74,11 +74,20 @@ public final class SelfTest {
         eq(full.waitMs(59000), 1000L, "until the oldest leaves the minute");
         check(full.next(60000) != null, "then it goes");
         Outbox j = new Outbox();
-        for (int i = 0; i < 4; i++) { j.add("A", "x", 0); j.next(0); }
+        for (int i = 0; i < 4; i++) { j.add("A", "x" + i, 0); j.next(0); }
         j.add("B", "what?", 1);
         j.add("B", "go", 1);
         eq(j.next(1).words, "what? go", "no '. ' after a question mark");
 
+        Outbox r = new Outbox();
+        check(r.add("bqadmas", "t", 0) && !r.add("bqadmas", "t", 3000) && !r.add("bqadmas", "T ", 9000), "a repeat within 10 s is read once");
+        check(r.add("other", "t", 9500), "someone else saying it is read");
+        check(r.add("bqadmas", "t", 20000), "again after 10 s quiet is read");
+        eq(r.size(), 3, "three waiting");
+        s = Lines.parse("Party > [MVP++] bqadmas: t [x6]", false);
+        check(s != null && s.name.equals("bqadmas") && s.words.equals("t"), "a chat mod's [x6] repeat count is dropped");
+        s = Lines.parse("[5:35 PM] Party > [MVP+] Jake: rush mid", false);
+        check(s != null && s.words.equals("rush mid"), "a chat mod's timestamp is skipped");
         s = Lines.parse("Officer > [MVP++] Kai [Officer]: hi", true);
         check(s != null && s.name.equals("Kai"), "officer chat");
         s = Lines.parse("Guild > [MVP+] [123] Sam [Guild Master]: gg", true);
