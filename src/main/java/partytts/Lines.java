@@ -24,8 +24,12 @@ final class Lines {
 
     // "Party > [MVP+] Jake: rush mid", "Guild > [VIP] Sam [PRO]: gg", "Officer > [MVP++] Kai [Officer]: hi"
     private static final String WHO = "(?:\\[[^\\]]+\\] )*([A-Za-z0-9_]{1,16})(?: \\[[^\\]]+\\])*: (.+)$";
-    private static final Pattern PARTY = Pattern.compile("^Party > " + WHO);
-    private static final Pattern GUILD = Pattern.compile("^(?:Guild|Officer) > " + WHO);
+    // a chat mod's timestamp before the line ("[5:35 PM] ", "[17:35:02] ")
+    private static final String TIME = "(?:\\[\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[AaPp][Mm])?\\] )?";
+    private static final Pattern PARTY = Pattern.compile("^" + TIME + "Party > " + WHO);
+    private static final Pattern GUILD = Pattern.compile("^" + TIME + "(?:Guild|Officer) > " + WHO);
+    /** A chat mod's count of a stacked repeat after the words ("gg [x6]", "gg (x2)"). */
+    private static final Pattern STACKED = Pattern.compile("\\s*[\\[(]x\\d{1,4}[\\])]$");
 
     /** A party line (or a guild or officer line when {@code guild}), or null. {@code line} is without colour codes. */
     static Said parse(String line, boolean guild) {
@@ -33,7 +37,9 @@ final class Lines {
         String l = line.replaceAll("§.", "").trim();
         Matcher m = PARTY.matcher(l);
         if (!m.matches() && guild) m = GUILD.matcher(l);
-        return m.matches() ? new Said(m.group(1), m.group(2)) : null;
+        if (!m.matches()) return null;
+        String words = STACKED.matcher(m.group(2)).replaceFirst("").trim();
+        return words.isEmpty() ? null : new Said(m.group(1), words);
     }
 
     private static final Pattern LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.)\\S+|\\b[\\w-]+(?:\\.[\\w-]+)*\\.(?:com|net|org|gg|io|me|tv|ws|co|xyz|ly)(?:/\\S*)?\\b");

@@ -91,7 +91,7 @@ public final class PartyTtsPlugin implements Plugin {
         if (said == null || !wanted(said.name)) return;
         String text = Lines.clean(said.words, Lines.wordList(words.get()));
         if (text == null) return;
-        outbox.add(names.get() ? said.name : null, text, System.currentTimeMillis());
+        outbox.add(names.get() ? said.name : null, text, System.currentTimeMillis());   // false: a repeat, skipped
     }
 
     private boolean wanted(String name) {

@@ -9,12 +9,14 @@ import java.util.Deque;
  * allows, and every post once the minute's limit is nearly used, takes the same person's waiting lines
  * with it as one message (so a burst isn't read seconds late), and a
  * line still waiting after 15 seconds is dropped (a callout read that late is worse than none). Times
- * are passed in, so it's easy to test.
+ * are passed in, so it's easy to test. The same person saying the same thing again within
+ * {@link #REPEAT} (spam, or a line Hypixel shows twice) is read once.
  */
 final class Outbox {
     static final int LIMIT = 5;
     static final long WINDOW = 2000, STALE = 15000;
     static final int MINUTE_LIMIT = 30;
+    static final long REPEAT = 10000;
     static final long MINUTE = 60000;
     /** Posts left in the minute when lines start being joined. */
     private static final int MINUTE_LOW = 5;
@@ -35,10 +37,17 @@ final class Outbox {
     private final Deque<Long> sent = new ArrayDeque<>();
     private long blockedUntil;
     private int dropped;
+    /** Lines added in the last {@link #REPEAT}, to skip repeats. */
+    private final Deque<Post> heard = new ArrayDeque<>();
 
-    synchronized void add(String name, String words, long now) {
+    /** Queues a line; false (and nothing queued) when it repeats one from the last {@link #REPEAT}. */
+    synchronized boolean add(String name, String words, long now) {
+        while (!heard.isEmpty() && now - heard.peekFirst().at > REPEAT) heard.pollFirst();
+        for (Post h : heard) if (same(h.name, name) && h.words.equalsIgnoreCase(words.trim())) return false;
+        heard.addLast(new Post(name, words.trim(), now));
         waiting.add(new Post(name, words, now));
         notifyAll();
+        return true;
     }
 
     /** The next post to send now (counted as sent), or null. */
