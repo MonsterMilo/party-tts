@@ -4,8 +4,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import prism.api.Plugin;
 import prism.api.PluginContext;
@@ -15,7 +20,9 @@ import prism.api.command.CommandCall;
 import prism.api.command.CommandException;
 import prism.api.event.ChatReceiveEvent;
 import prism.api.event.KeyEvent;
+import prism.api.event.LocationEvent;
 import prism.api.game.LocalPlayer;
+import prism.api.game.TabEntry;
 import prism.api.settings.Section;
 import prism.api.settings.Setting;
 import prism.api.source.Reply;
@@ -34,7 +41,17 @@ public final class PartyTtsPlugin implements Plugin {
     private PluginContext ctx;
     private Source webhook;
     private Setting<Boolean> send, mine, names, guild;
-    private Setting<String> read, picked, words;
+    private Setting<String> read, words;
+    private Setting<List<String>> picked;
+    /** Mojang's session server: a party member's name from their UUID, when they aren't in your tab list. */
+    private Source names2;
+    private final Map<UUID, String> nameOf = new ConcurrentHashMap<>();
+    /** When to ask Hypixel who's in the party (0: no need); asked at most every {@link #PARTY_GAP} ms. */
+    private volatile long askPartyAt, askedPartyAt;
+    private static final long PARTY_GAP = 3000;
+    /** Hypixel's lines when the party changes. */
+    private static final Pattern PARTY_CHANGED = Pattern.compile(
+            "joined the party|left the party|removed from the party|has disbanded|You have joined .+'s? party|transferred to|kicked .+ from the party|You left the party|has been disbanded");
     private Setting<Integer> toggleKey;
     private final Outbox outbox = new Outbox();
     private volatile Thread poster;
@@ -53,7 +70,8 @@ public final class PartyTtsPlugin implements Plugin {
         send = s.toggle("send", "Send party chat", false).describe("Posts party chat to your Discord channel");
         s.source(webhook);
         read = s.choice("read", "Read", PICKED, PICKED, ALL_BUT_ME, EVERYONE).describe("Whose lines are sent").needs(send);
-        picked = s.text("picked", "Picked members", "").describe("Names, comma separated (/ptts pick <name>)").needs(send);
+        picked = s.livePicks("picked", "Picked members", 8).describe("Your party, from Hypixel: click who to read (/ptts pick <name>)").needs(send);
+        names2 = ctx.sources().source("mojang-sessions", "Mojang", "Party members' names", "sessionserver.mojang.com");
         mine = s.toggle("mine", "My own lines", false).describe("With Picked members, sends yours too (for when you're the muted one)").needs(send);
         names = s.toggle("names", "Show names", true).describe("Posts each line as the one who typed it").needs(send);
         words = s.text("words", "Word list", "gg=good game, ez=easy, gl=good luck, wp=well played")
@@ -67,6 +85,12 @@ public final class PartyTtsPlugin implements Plugin {
                 .executes(this::command)
                 .build());
         ctx.events().on(ChatReceiveEvent.class, this::chat);
+        ctx.events().on(ChatReceiveEvent.class, e -> {
+            if (e.type() != ChatReceiveEvent.Type.ACTION_BAR && PARTY_CHANGED.matcher(e.message().replaceAll("§.", "")).find()) askParty(800);
+        });
+        ctx.events().on(LocationEvent.class, e -> askParty(1500));
+        ctx.scheduler().every(500, this::partyTick);
+        askParty(0);
         ctx.events().on(KeyEvent.class, e -> {
             if (e.pressed() && toggleKey.get() != 0 && e.key() == toggleKey.get()) toggle();
         });
@@ -110,9 +134,47 @@ public final class PartyTtsPlugin implements Plugin {
     private static String stripped(String s) { return s == null ? "" : s.replaceAll("§.", ""); }
 
     private Set<String> pickedNames() {
-        Set<String> out = new LinkedHashSet<>();
-        for (String n : picked.get().split(",")) if (!n.trim().isEmpty()) out.add(n.trim());
-        return out;
+        return new LinkedHashSet<>(picked.get());
+    }
+
+    // ------------------------------------------------------------------ who's in the party
+
+    private void askParty(long inMs) {
+        long at = System.currentTimeMillis() + inMs;
+        if (askPartyAt == 0 || at < askPartyAt) askPartyAt = at;
+    }
+
+    /** Client thread: asks Hypixel's Mod API for the party when it's time (no chat command is sent). */
+    private void partyTick() {
+        long now = System.currentTimeMillis();
+        if (askPartyAt == 0 || now < askPartyAt || now - askedPartyAt < PARTY_GAP || !ctx.hypixel().connected()) return;
+        askPartyAt = 0;
+        askedPartyAt = now;
+        ctx.hypixel().party().thenAccept(p -> ctx.scheduler().runOnClientThread(() -> {
+            List<UUID> ids = new ArrayList<>(p.inParty() ? p.members().keySet() : java.util.Collections.<UUID>emptySet());
+            LocalPlayer me = ctx.game().player();
+            if (me != null) ids.remove(me.uuid());
+            for (TabEntry t : ctx.game().tabList()) if (t.uuid() != null && t.name() != null && ids.contains(t.uuid())) nameOf.put(t.uuid(), t.name());
+            showMembers(ids);
+            for (UUID id : ids) {
+                if (nameOf.containsKey(id)) continue;
+                names2.get("/session/minecraft/profile/" + id.toString().replace("-", "")).thenAccept(r -> {
+                    Matcher m = Pattern.compile("\"name\"\\s*:\\s*\"([A-Za-z0-9_]{1,16})\"").matcher(r.ok() ? r.body() : "");
+                    if (!m.find()) return;
+                    nameOf.put(id, m.group(1));
+                    ctx.scheduler().runOnClientThread(() -> showMembers(ids));
+                });
+            }
+        })).exceptionally(e -> null);   // not on Hypixel, or it didn't answer: the list stays as it was
+    }
+
+    private void showMembers(List<UUID> ids) {
+        List<String> out = new ArrayList<>();
+        for (UUID id : ids) {
+            String n = nameOf.get(id);
+            if (n != null) out.add(n);
+        }
+        picked.options(out);
     }
 
     // ------------------------------------------------------------------ posting (own thread)
@@ -206,7 +268,7 @@ public final class PartyTtsPlugin implements Plugin {
                     had = true;
                 }
                 if (what.equals("pick")) now.add(name);
-                picked.set(String.join(", ", now));
+                picked.set(new ArrayList<>(now));
                 call.reply(what.equals("pick") ? "Reading " + Style.VALUE + name
                         : had ? "Not reading " + Style.VALUE + name + Style.TEXT + " any more" : Style.VALUE + name + Style.TEXT + " wasn't picked");
                 if (what.equals("pick")) {

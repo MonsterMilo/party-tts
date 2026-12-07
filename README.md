@@ -9,7 +9,7 @@ already see, and sends nothing to Hypixel.
 
 ## Install
 
-1. Prism 0.51.0 or newer.
+1. Prism 0.52.0 or newer.
 2. Download `party-tts.jar` from the [latest release](https://github.com/MonsterMilo/party-tts/releases/latest)
    and put it in Prism's plugins folder (or add it from the Prism app).
 3. Turn it on in Prism's menu (plugins you add by hand start off).
@@ -20,7 +20,7 @@ already see, and sends nothing to Hypixel.
 2. In that channel: Edit Channel, Integrations, Webhooks, New Webhook, Copy Webhook URL (a
    `https://discord.com/api/webhooks/...` link).
 3. In Prism: paste the link into **Discord webhook** (on the plugin's page or Sources and keys), pick
-   the muted friends (`/ptts pick <name>`), and turn on **Send party chat** (or type `/ptts`).
+   the muted friends under **Picked members** (your party, from Hypixel; or `/ptts pick <name>`), and turn on **Send party chat** (or type `/ptts`).
 4. TTS Bot: `/setup #party-tts`, then `/set botignore` off (it skips webhook messages otherwise).
    `/set xsaid` on makes it say who said each line.
 5. Join the call, have TTS Bot join it (`/join`: it doesn't join by itself for a webhook's message), and
@@ -59,7 +59,7 @@ and run `/ptts test` to start again.
 - Send party chat (off)
 - Discord webhook: the channel's webhook link. Prism keeps it with your keys and never logs it.
 - Read (Picked members): Picked members, Everyone but me, or Everyone (you included)
-- Picked members: names, comma separated
+- Picked members: your party members (from Hypixel's Mod API, no chat command): click to pick
 - My own lines (off): with Picked members, sends yours too, for when you're the muted one
 - Show names (on): posts each line as the one who typed it (off: as "Party chat")
 - Word list (gg=good game, ez=easy, gl=good luck, wp=well played)
@@ -71,7 +71,7 @@ Party chat (and guild chat, if that's on) leaves the game when this is on: tell 
 ## Build
 
 ```
-curl -fsSL -o libs/prism-api.jar https://github.com/MonsterMilo/prism/releases/download/v0.51.0/prism-api.jar
+curl -fsSL -o libs/prism-api.jar https://github.com/MonsterMilo/prism/releases/download/v0.52.0/prism-api.jar
 gradle build          # build/libs/party-tts.jar, and the self test
 tests/fake-game.sh /path/to/prism   # runs it in Prism's stand-in game with a stand-in Discord (Linux)
 ```
