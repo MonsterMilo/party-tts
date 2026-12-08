@@ -9,7 +9,7 @@ already see, and sends nothing to Hypixel.
 
 ## Install
 
-1. Prism 0.52.0 or newer.
+1. Prism 1.0.0 or newer.
 2. Download `party-tts.jar` from the [latest release](https://github.com/MonsterMilo/party-tts/releases/latest)
    and put it in Prism's plugins folder (or add it from the Prism app).
 3. Turn it on in Prism's menu (plugins you add by hand start off).
@@ -64,6 +64,7 @@ and run `/ptts test` to start again.
 - Show names (on): posts each line as the one who typed it (off: as "Party chat")
 - Word list (gg=good game, ez=easy, gl=good luck, wp=well played)
 - Guild chat (off): guild and officer chat too
+- Prism's messages (off): lines your Prism sent for you (Auto Dodge's "Dodging party of 2", cheat flags, game stats...). Only your own Prism's: a friend's Prism lines look typed
 - Toggle key (none)
 
 Party chat (and guild chat, if that's on) leaves the game when this is on: tell your party.
@@ -71,7 +72,7 @@ Party chat (and guild chat, if that's on) leaves the game when this is on: tell 
 ## Build
 
 ```
-curl -fsSL -o libs/prism-api.jar https://github.com/MonsterMilo/prism/releases/download/v0.52.0/prism-api.jar
+curl -fsSL -o libs/prism-api.jar https://github.com/MonsterMilo/prism/releases/download/v1.0.0/prism-api.jar
 gradle build          # build/libs/party-tts.jar, and the self test
 tests/fake-game.sh /path/to/prism   # runs it in Prism's stand-in game with a stand-in Discord (Linux)
 ```
