@@ -27,6 +27,18 @@ flag system "Party > Bob: now bob counts"
 wait_post '"content":"now bob counts","username":"Bob"'
 flag system "Party > [VIP] Tester: me too"
 wait_post '"content":"me too","username":"Tester"'
+# what Prism sent for you (auto dodge, flags...) is skipped unless Prism's messages is on; typed lines still go
+say "/autopc dodging party of 2"
+wait_for "$O" "SERVER GOT C01PacketChatMessage /pc dodging party of 2"
+flag system "$(printf '%s\n' 'Party > [VIP] Tester: dodging party of 2' 'Party > [VIP] Tester: typed after')"
+wait_post '"content":"typed after"'
+grep -q "dodging party" "$P" && fail "sent Prism's own party line with Prism's messages off"
+say "/prism set party-tts tts.auto true" "/autopc dodging party of 3"
+wait_for "$O" "SERVER GOT C01PacketChatMessage /pc dodging party of 3"
+flag system "Party > [VIP] Tester: dodging party of 3"
+wait_post '"content":"dodging party of 3","username":"Tester"'
+say "/prism set party-tts tts.auto false"
+echo "ok  Prism's own party lines skipped by default, sent with Prism's messages on"
 say "/prism set party-tts tts.read Everyone but me" "/prism set party-tts tts.mine true"
 flag system "$(printf '%s\n' 'Party > [VIP] Tester: not me' 'Officer > [MVP++] Clyde_K [Officer]: numbers 100000')"
 sleep 1

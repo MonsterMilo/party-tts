@@ -40,7 +40,7 @@ public final class PartyTtsPlugin implements Plugin {
 
     private PluginContext ctx;
     private Source webhook;
-    private Setting<Boolean> send, mine, names, guild;
+    private Setting<Boolean> send, mine, names, guild, auto;
     private Setting<String> read, words;
     private Setting<List<String>> picked;
     /** Mojang's session server: a party member's name from their UUID, when they aren't in your tab list. */
@@ -77,6 +77,7 @@ public final class PartyTtsPlugin implements Plugin {
         words = s.text("words", "Word list", "gg=good game, ez=easy, gl=good luck, wp=well played")
                 .describe("Words to say differently, like gg=good game").needs(send);
         guild = s.toggle("guild", "Guild chat", false).describe("Sends guild chat too").needs(send);
+        auto = s.toggle("auto", "Prism's messages", false).describe("Sends lines Prism sent for you, like Dodging party of 2").needs(send);
         toggleKey = s.key("key", "Toggle key", 0).describe("Turns sending off and on");
 
         ctx.commands().register(Command.builder("ptts").alias("pcd")
@@ -111,6 +112,7 @@ public final class PartyTtsPlugin implements Plugin {
 
     private void chat(ChatReceiveEvent e) {
         if (!send.get() || broken || !webhook.usable() || e.type() == ChatReceiveEvent.Type.ACTION_BAR) return;
+        if (e.byPrism() && !auto.get()) return;   // Prism or a plugin sent it (auto dodge, flags, game stats...), not typed
         Lines.Said said = Lines.parse(e.message(), guild.get());
         if (said == null || !wanted(said.name)) return;
         String text = Lines.clean(said.words, Lines.wordList(words.get()));
@@ -192,6 +194,8 @@ public final class PartyTtsPlugin implements Plugin {
                     lastError = null;
                 } else if (r.status() == 429) {
                     outbox.retry(p, retryAfter(r), System.currentTimeMillis());
+                } else if (r.status() == 0 && "rate limited".equals(r.error())) {
+                    outbox.retry(p, 1000, System.currentTimeMillis());   // Prism holds the webhook after a 429: try again shortly
                 } else if (r.status() == 401 || r.status() == 404) {
                     lastError = "Discord said " + r.status() + " (is the webhook deleted?)";
                     ctx.log().warn("posting failed: " + lastError);
